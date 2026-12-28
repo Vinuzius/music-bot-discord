@@ -1,2 +1,26 @@
 # music-bot-discord
-bot de música para servidor privado no discord
+
+Bot de música para servidor privado no Discord.
+
+## O que você precisa
+
+Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime JavaScript) são instalados dentro da imagem.
+
+## Criar o bot no Discord
+
+1. Acesse https://discord.com/developers/applications e crie uma aplicação.
+2. Em **Bot**, gere o token e guarde-o.
+3. Em **OAuth2 > URL Generator**, marque os escopos `bot` e `applications.commands` e as permissões **View Channels**, **Send Messages**, **Connect** e **Speak**.
+4. Abra a URL gerada e adicione o bot ao seu servidor.
+
+## Rodar
+
+1. Copie `.env.example` para `.env` e preencha `DISCORD_TOKEN`.
+2. Execute `docker compose up --build -d`.
+3. Veja os logs com `docker compose logs -f`.
+4. Para parar, use `docker compose down`.
+
+## Comandos
+
+- `/join`: entra na sua chamada de voz
+- `/leave`: sai da chamada
