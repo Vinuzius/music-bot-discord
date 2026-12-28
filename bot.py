@@ -1,36 +1,59 @@
+import asyncio
 import logging
 import os
+import shlex
+from collections import defaultdict, deque
+from dataclasses import dataclass
+from urllib.parse import parse_qs, urlparse
 
 import discord
+import yt_dlp
 from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
+
+YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+YTDL_OPTIONS = {"format": "bestaudio/best", "noplaylist": True, "quiet": True}
+# Lets FFmpeg resume the stream if YouTube drops the connection.
+RECONNECT_OPTIONS = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Track:
+    url: str
+    title: str
+    text_channel: discord.abc.Messageable
 
 
 class Music(commands.Cog):
     """All music commands and playback logic."""
 
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+        self.queues: defaultdict[int, deque[Track]] = defaultdict(deque)
+        # One lock per server, so two commands never connect or start playing at once.
+        self.locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+
     @app_commands.command(name="join", description="Entra na sua chamada de voz")
     @app_commands.guild_only()
     async def join(self, interaction: discord.Interaction) -> None:
-        voice_state = interaction.user.voice
-        if voice_state is None or voice_state.channel is None:
-            await interaction.response.send_message(
-                "Entre em uma chamada de voz primeiro.", ephemeral=True
-            )
+        channel = await self._get_user_channel(interaction)
+        if channel is None:
             return
 
         # Connecting can take longer than the 3 seconds Discord waits for a reply.
         await interaction.response.defer()
-        channel = voice_state.channel
-        voice_client = interaction.guild.voice_client
-        if voice_client is None:
-            await channel.connect(self_deaf=True)
-        else:
-            await voice_client.move_to(channel)
+        async with self.locks[interaction.guild_id]:
+            voice_client = interaction.guild.voice_client
+            if voice_client is None:
+                await channel.connect(self_deaf=True)
+            else:
+                await voice_client.move_to(channel)
         await interaction.followup.send(f"Entrei em **{channel.name}**.")
 
-    @app_commands.command(name="leave", description="Sai da chamada de voz")
+    @app_commands.command(name="leave", description="Sai da chamada e limpa a fila")
     @app_commands.guild_only()
     async def leave(self, interaction: discord.Interaction) -> None:
         voice_client = interaction.guild.voice_client
@@ -41,8 +64,140 @@ class Music(commands.Cog):
             return
 
         await interaction.response.defer()
+        self.queues[interaction.guild_id].clear()
         await voice_client.disconnect()
         await interaction.followup.send("Saí da chamada.")
+
+    @app_commands.command(name="play", description="Toca vídeos do YouTube")
+    @app_commands.describe(links="Um ou mais links de vídeos, separados por espaço")
+    @app_commands.guild_only()
+    async def play(self, interaction: discord.Interaction, links: str) -> None:
+        channel = await self._get_user_channel(interaction)
+        if channel is None:
+            return
+
+        urls = links.split()
+        if not urls or not all(self._is_video_url(url) for url in urls):
+            await interaction.response.send_message(
+                "Envie apenas links de vídeos do YouTube (playlists ainda não).",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer()
+        tracks = []
+        failed = 0
+        for url in urls:
+            try:
+                info = await asyncio.to_thread(self._extract, url)
+            except yt_dlp.utils.DownloadError:
+                log.exception("Could not read %s", url)
+                failed += 1
+                continue
+            tracks.append(Track(url, info["title"], interaction.channel))
+
+        if not tracks:
+            await interaction.followup.send("Não consegui carregar o vídeo.")
+            return
+
+        guild = interaction.guild
+        async with self.locks[guild.id]:
+            if guild.voice_client is None:
+                await channel.connect(self_deaf=True)
+            self.queues[guild.id].extend(tracks)
+
+        if len(tracks) == 1:
+            message = f"Adicionado à fila: **{discord.utils.escape_markdown(tracks[0].title)}**"
+        else:
+            message = f"{len(tracks)} músicas adicionadas à fila."
+        if failed:
+            message += f" Não consegui carregar {failed}."
+        await interaction.followup.send(
+            message, allowed_mentions=discord.AllowedMentions.none()
+        )
+        await self._play_next(guild)
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        # Also clears the queue when someone disconnects the bot manually.
+        if member.id == self.bot.user.id and after.channel is None:
+            self.queues[member.guild.id].clear()
+
+    async def _get_user_channel(
+        self, interaction: discord.Interaction
+    ) -> discord.VoiceChannel | discord.StageChannel | None:
+        voice_state = interaction.user.voice
+        if voice_state is None or voice_state.channel is None:
+            await interaction.response.send_message(
+                "Entre em uma chamada de voz primeiro.", ephemeral=True
+            )
+            return None
+        return voice_state.channel
+
+    @staticmethod
+    def _is_video_url(url: str) -> bool:
+        # Only YouTube is accepted: yt-dlp would otherwise open almost any address.
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https"):
+            return False
+        if parsed.hostname == "youtu.be":
+            return len(parsed.path) > 1
+        if parsed.hostname not in YOUTUBE_HOSTS:
+            return False
+        if parsed.path == "/watch":
+            return "v" in parse_qs(parsed.query)
+        return parsed.path.startswith(("/shorts/", "/live/"))
+
+    @staticmethod
+    def _extract(url: str) -> dict:
+        with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ytdl:
+            return ytdl.extract_info(url, download=False)
+
+    async def _play_next(self, guild: discord.Guild) -> None:
+        async with self.locks[guild.id]:
+            queue = self.queues[guild.id]
+            voice_client = guild.voice_client
+            while queue and voice_client and voice_client.is_connected():
+                if voice_client.is_playing() or voice_client.is_paused():
+                    return
+                track = queue.popleft()
+                title = discord.utils.escape_markdown(track.title)
+                try:
+                    # Stream addresses expire, so they are fetched right before playing.
+                    info = await asyncio.to_thread(self._extract, track.url)
+                    if not voice_client.is_connected():
+                        return  # /leave was used while the video was loading.
+                    headers = info.get("http_headers", {})
+                    before_options = RECONNECT_OPTIONS
+                    if "User-Agent" in headers:
+                        before_options += f" -user_agent {shlex.quote(headers['User-Agent'])}"
+                    source = discord.FFmpegPCMAudio(
+                        info["url"], before_options=before_options, options="-vn"
+                    )
+                    voice_client.play(source, after=self._after_track(guild))
+                except Exception:
+                    log.exception("Could not play %s", track.url)
+                    await track.text_channel.send(f"Não consegui tocar **{title}**.")
+                    continue
+                await track.text_channel.send(
+                    f"Tocando agora: **{title}**",
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+                return
+
+    def _after_track(self, guild: discord.Guild):
+        def callback(error: Exception | None) -> None:
+            if error:
+                log.error("Playback error: %s", error)
+            # discord.py calls this from another thread.
+            asyncio.run_coroutine_threadsafe(self._play_next(guild), self.bot.loop)
+
+        return callback
 
 
 class MusicBot(commands.Bot):
@@ -54,7 +209,7 @@ class MusicBot(commands.Bot):
         self.guild_id = guild_id
 
     async def setup_hook(self) -> None:
-        await self.add_cog(Music())
+        await self.add_cog(Music(self))
         if self.guild_id:
             # Commands synced to a single server show up immediately.
             guild = discord.Object(id=int(self.guild_id))
