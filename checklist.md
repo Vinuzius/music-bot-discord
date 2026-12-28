@@ -5,8 +5,8 @@ Uso: servidor privado.
 ## Etapa 1: YouTube (prioridade)
 
 ### Canal de voz
-- [ ] Entrar na chamada
-- [ ] Sair da chamada
+- [x] Entrar na chamada
+- [x] Sair da chamada
 
 ### Fontes de música
 - [ ] Aceitar links de vídeos do YouTube
