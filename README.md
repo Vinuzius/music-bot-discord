@@ -25,3 +25,7 @@ Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime J
 - `/join`: entra na sua chamada de voz
 - `/play <links>`: toca um ou mais vídeos do YouTube (separados por espaço) e enfileira os próximos
 - `/leave`: sai da chamada e limpa a fila
+
+## Botões
+
+A mensagem **Tocando agora** traz os botões voltar, tocar, pausar, avançar e embaralhar. Só quem está na mesma chamada que o bot pode usá-los.

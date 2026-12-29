@@ -1,11 +1,13 @@
 import asyncio
 import json
 import logging
+import random
 import os
 import subprocess
 import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from functools import partial
 from urllib.parse import parse_qs, urlparse
 
 import discord
@@ -37,6 +39,12 @@ class Music(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
         self.queues: defaultdict[int, deque[Track]] = defaultdict(deque)
+        self.history: defaultdict[int, deque[Track]] = defaultdict(
+            lambda: deque(maxlen=50)
+        )
+        self.current: dict[int, Track] = {}
+        # Latest "now playing" message, the only one that keeps the buttons.
+        self.control_messages: dict[int, discord.Message] = {}
         # One lock per server, so two commands never connect or start playing at once.
         self.locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
 
@@ -68,7 +76,7 @@ class Music(commands.Cog):
             return
 
         await interaction.response.defer()
-        self.queues[interaction.guild_id].clear()
+        self._reset(interaction.guild_id)
         await voice_client.disconnect()
         await interaction.followup.send("Saí da chamada.")
 
@@ -130,7 +138,88 @@ class Music(commands.Cog):
     ) -> None:
         # Also clears the queue when someone disconnects the bot manually.
         if member.id == self.bot.user.id and after.channel is None:
-            self.queues[member.guild.id].clear()
+            self._reset(member.guild.id)
+
+    def _reset(self, guild_id: int) -> None:
+        self.queues[guild_id].clear()
+        self.history[guild_id].clear()
+        self.current.pop(guild_id, None)
+
+    def _build_controls(self) -> discord.ui.View:
+        view = discord.ui.View(timeout=None)
+        for action, label, emoji in (
+            ("previous", "Voltar", "⏮️"),
+            ("play", "Tocar", "▶️"),
+            ("pause", "Pausar", "⏸️"),
+            ("skip", "Avançar", "⏭️"),
+            ("shuffle", "Embaralhar", "🔀"),
+        ):
+            button = discord.ui.Button(label=label, emoji=emoji)
+            button.callback = partial(self._on_button, action=action)
+            view.add_item(button)
+        return view
+
+    async def _on_button(self, interaction: discord.Interaction, action: str) -> None:
+        guild = interaction.guild
+        voice_client = guild.voice_client
+        voice_state = interaction.user.voice
+        if voice_client is None:
+            await interaction.response.send_message(
+                "Não estou em nenhuma chamada.", ephemeral=True
+            )
+            return
+        if voice_state is None or voice_state.channel != voice_client.channel:
+            await interaction.response.send_message(
+                "Entre na mesma chamada que eu para usar os botões.", ephemeral=True
+            )
+            return
+
+        await interaction.response.defer()
+        notice = None
+        async with self.locks[guild.id]:
+            queue = self.queues[guild.id]
+            history = self.history[guild.id]
+            active = voice_client.is_playing() or voice_client.is_paused()
+            if action == "play":
+                if voice_client.is_paused():
+                    voice_client.resume()
+            elif action == "pause":
+                if voice_client.is_playing():
+                    voice_client.pause()
+            elif action == "skip":
+                if active:
+                    voice_client.stop()  # The "after" callback starts the next one.
+            elif action == "previous":
+                if not history:
+                    notice = "Não há música anterior."
+                else:
+                    current = self.current.pop(guild.id, None)
+                    if current:
+                        queue.appendleft(current)
+                    queue.appendleft(history.pop())
+                    if active:
+                        voice_client.stop()
+            elif action == "shuffle":
+                random.shuffle(queue)
+                notice = "Fila embaralhada." if queue else "A fila está vazia."
+
+        if notice:
+            await interaction.followup.send(notice, ephemeral=True)
+        if action == "previous":
+            await self._play_next(guild)
+
+    async def _send_controls(self, guild_id: int, track: Track) -> None:
+        old_message = self.control_messages.pop(guild_id, None)
+        try:
+            if old_message:
+                await old_message.edit(view=None)
+        except discord.HTTPException:
+            log.warning("Could not remove the old buttons", exc_info=True)
+        self.control_messages[guild_id] = await track.text_channel.send(
+            f"Tocando agora: **{discord.utils.escape_markdown(track.title)}**",
+            view=self._build_controls(),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     async def _get_user_channel(
         self, interaction: discord.Interaction
@@ -166,9 +255,15 @@ class Music(commands.Cog):
         async with self.locks[guild.id]:
             queue = self.queues[guild.id]
             voice_client = guild.voice_client
-            while queue and voice_client and voice_client.is_connected():
-                if voice_client.is_playing() or voice_client.is_paused():
-                    return
+            if voice_client is None or not voice_client.is_connected():
+                return
+            if voice_client.is_playing() or voice_client.is_paused():
+                return
+            # Whatever was current has ended, so it goes to the history.
+            finished = self.current.pop(guild.id, None)
+            if finished:
+                self.history[guild.id].append(finished)
+            while queue:
                 track = queue.popleft()
                 title = discord.utils.escape_markdown(track.title)
                 downloader = None
@@ -193,10 +288,8 @@ class Music(commands.Cog):
                     log.exception("Could not play %s", track.title)
                     await track.text_channel.send(f"Não consegui tocar **{title}**.")
                     continue
-                await track.text_channel.send(
-                    f"Tocando agora: **{title}**",
-                    allowed_mentions=discord.AllowedMentions.none(),
-                )
+                self.current[guild.id] = track
+                await self._send_controls(guild.id, track)
                 return
 
     @staticmethod
