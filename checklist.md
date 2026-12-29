@@ -9,7 +9,7 @@ Uso: servidor privado.
 - [x] Sair da chamada
 
 ### Fontes de música
-- [ ] Aceitar links de vídeos do YouTube
+- [x] Aceitar links de vídeos do YouTube
 - [ ] Aceitar links de playlists públicas do YouTube
 
 ### Fila
