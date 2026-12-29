@@ -14,6 +14,9 @@ Uso: servidor privado.
 
 ### Fila
 - [x] Aceitar várias músicas de uma vez, criando uma fila
+- [ ] Ver a fila
+- [ ] Limpar a fila
+- [ ] Remover um item específico da fila
 
 ### Controles (botões)
 - [x] Tocar (play)

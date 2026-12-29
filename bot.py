@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import random
 import os
 import subprocess
@@ -8,6 +9,7 @@ import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from functools import partial
+from itertools import islice
 from urllib.parse import parse_qs, urlparse
 
 import discord
@@ -28,6 +30,8 @@ YTDL_OPTIONS = {
 UNAVAILABLE_TITLES = {"[Private video]", "[Deleted video]"}
 # Audio loaded before playback starts: 3 seconds in packets of 20 ms.
 PREBUFFER_PACKETS = 150
+# Songs per /queue page, few enough to fit in one Discord message.
+QUEUE_PAGE_SIZE = 10
 
 log = logging.getLogger(__name__)
 
@@ -143,6 +147,71 @@ class Music(commands.Cog):
         )
         await self._play_next(guild)
 
+    @app_commands.command(name="queue", description="Mostra a música atual e as próximas")
+    @app_commands.rename(page="página")
+    @app_commands.describe(page="Página da fila")
+    @app_commands.guild_only()
+    async def show_queue(
+        self, interaction: discord.Interaction, page: app_commands.Range[int, 1] = 1
+    ) -> None:
+        current = self.current.get(interaction.guild_id)
+        queue = self.queues[interaction.guild_id]
+        if not current and not queue:
+            await interaction.response.send_message("A fila está vazia.")
+            return
+
+        lines = []
+        if current:
+            lines.append(f"Tocando agora: **{self._format_title(current)}**")
+        if queue:
+            page_count = math.ceil(len(queue) / QUEUE_PAGE_SIZE)
+            page = min(page, page_count)
+            start = (page - 1) * QUEUE_PAGE_SIZE
+            tracks = islice(queue, start, start + QUEUE_PAGE_SIZE)
+            lines.append(f"Próximas ({len(queue)}), página {page} de {page_count}:")
+            lines += [
+                f"`{position}.` {self._format_title(track)}"
+                for position, track in enumerate(tracks, start + 1)
+            ]
+        else:
+            lines.append("Não há próximas músicas.")
+        await interaction.response.send_message(
+            "\n".join(lines), allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    @app_commands.command(name="clear", description="Limpa as próximas músicas da fila")
+    @app_commands.guild_only()
+    async def clear(self, interaction: discord.Interaction) -> None:
+        if not await self._check_same_channel(interaction):
+            return
+
+        self.queues[interaction.guild_id].clear()
+        await interaction.response.send_message("Fila limpa.")
+
+    @app_commands.command(name="remove", description="Remove uma música da fila")
+    @app_commands.rename(position="posição")
+    @app_commands.describe(position="Número da música mostrado em /queue")
+    @app_commands.guild_only()
+    async def remove(
+        self, interaction: discord.Interaction, position: app_commands.Range[int, 1]
+    ) -> None:
+        if not await self._check_same_channel(interaction):
+            return
+
+        queue = self.queues[interaction.guild_id]
+        if position > len(queue):
+            await interaction.response.send_message(
+                f"Não há música na posição {position}.", ephemeral=True
+            )
+            return
+
+        track = queue[position - 1]
+        del queue[position - 1]
+        await interaction.response.send_message(
+            f"Removida da fila: **{self._format_title(track)}**",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     @commands.Cog.listener()
     async def on_voice_state_update(
         self,
@@ -176,16 +245,7 @@ class Music(commands.Cog):
     async def _on_button(self, interaction: discord.Interaction, action: str) -> None:
         guild = interaction.guild
         voice_client = guild.voice_client
-        voice_state = interaction.user.voice
-        if voice_client is None:
-            await interaction.response.send_message(
-                "Não estou em nenhuma chamada.", ephemeral=True
-            )
-            return
-        if voice_state is None or voice_state.channel != voice_client.channel:
-            await interaction.response.send_message(
-                "Entre na mesma chamada que eu para usar os botões.", ephemeral=True
-            )
+        if not await self._check_same_channel(interaction):
             return
 
         # Pause and resume run before answering Discord, so the audio reacts at once.
@@ -237,6 +297,23 @@ class Music(commands.Cog):
             view=self._build_controls(),
             allowed_mentions=discord.AllowedMentions.none(),
         )
+
+    async def _check_same_channel(self, interaction: discord.Interaction) -> bool:
+        voice_client = interaction.guild.voice_client
+        voice_state = interaction.user.voice
+        if voice_client is None:
+            message = "Não estou em nenhuma chamada."
+        elif voice_state is None or voice_state.channel != voice_client.channel:
+            message = "Entre na mesma chamada que eu para fazer isso."
+        else:
+            return True
+        await interaction.response.send_message(message, ephemeral=True)
+        return False
+
+    @staticmethod
+    def _format_title(track: Track) -> str:
+        title = track.title if len(track.title) <= 80 else track.title[:79] + "…"
+        return discord.utils.escape_markdown(title)
 
     async def _get_user_channel(
         self, interaction: discord.Interaction

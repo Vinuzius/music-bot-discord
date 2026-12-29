@@ -24,6 +24,9 @@ Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime J
 
 - `/join`: entra na sua chamada de voz
 - `/play <links>`: toca vídeos e playlists públicas do YouTube (vários links separados por espaço). Para adicionar a playlist inteira, use o link `youtube.com/playlist?list=...`; um link de vídeo dentro de uma playlist adiciona só o vídeo
+- `/queue [página]`: mostra a música atual e as próximas
+- `/clear`: limpa as próximas músicas; a atual continua tocando
+- `/remove <posição>`: remove a música com esse número em `/queue`
 - `/leave`: sai da chamada e limpa a fila
 
 ## Botões
