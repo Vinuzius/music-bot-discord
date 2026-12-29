@@ -112,6 +112,7 @@ class Music(commands.Cog):
         await interaction.response.defer()
         tracks = []
         failed = 0
+        unavailable = 0
         for url in urls:
             try:
                 result = await asyncio.to_thread(self._extract, url)
@@ -120,15 +121,14 @@ class Music(commands.Cog):
                 failed += 1
                 continue
             if "entries" in result:  # A playlist.
-                tracks.extend(
-                    Track(
-                        entry["url"],
-                        entry.get("title") or entry["url"],
-                        interaction.channel,
-                    )
+                # Private and removed videos come without a title or with a placeholder.
+                available = [
+                    Track(entry["url"], entry["title"], interaction.channel)
                     for entry in result["entries"]
-                    if entry.get("title") not in UNAVAILABLE_TITLES
-                )
+                    if entry.get("title") and entry["title"] not in UNAVAILABLE_TITLES
+                ]
+                unavailable += len(result["entries"]) - len(available)
+                tracks.extend(available)
             else:
                 title = result.get("title") or url
                 tracks.append(Track(url, title, interaction.channel, result))
@@ -147,6 +147,8 @@ class Music(commands.Cog):
             message = f"Adicionado à fila: **{discord.utils.escape_markdown(tracks[0].title)}**"
         else:
             message = f"{len(tracks)} músicas adicionadas à fila."
+        if unavailable:
+            message += f" Vídeos indisponíveis ignorados: {unavailable}."
         if failed:
             message += f" Links que não consegui carregar: {failed}."
         await interaction.followup.send(
