@@ -22,6 +22,8 @@ YTDL_OPTIONS = {
     "noplaylist": True,
     "quiet": True,
 }
+# Audio loaded before playback starts: 3 seconds in packets of 20 ms.
+PREBUFFER_PACKETS = 150
 
 log = logging.getLogger(__name__)
 
@@ -269,7 +271,7 @@ class Music(commands.Cog):
             while queue:
                 track = queue.popleft()
                 title = discord.utils.escape_markdown(track.title)
-                downloader = None
+                downloader = source = None
                 try:
                     downloader = await asyncio.to_thread(self._open_stream, track.info)
                     if not voice_client.is_connected():
@@ -283,11 +285,14 @@ class Music(commands.Cog):
                         codec="copy" if track.info.get("acodec") == "opus" else None,
                         options="-vn",
                     )
+                    if not await asyncio.to_thread(self._prebuffer, source):
+                        raise RuntimeError("No audio received")
+                    if not voice_client.is_connected():
+                        self._close_stream(downloader, source)  # /leave was used.
+                        return
                     voice_client.play(source, after=self._after_track(guild, downloader))
                 except Exception:
-                    if downloader:
-                        downloader.kill()
-                        downloader.wait()
+                    self._close_stream(downloader, source)
                     log.exception("Could not play %s", track.title)
                     await track.text_channel.send(f"Não consegui tocar **{title}**.")
                     continue
@@ -309,6 +314,27 @@ class Music(commands.Cog):
         process.stdin.write(json.dumps(info).encode())
         process.stdin.close()
         return process
+
+    @staticmethod
+    def _prebuffer(source: discord.AudioSource) -> bool:
+        # discord.py starts its clock when play() is called. If the audio is not
+        # there yet, it then sends the late packets all at once and sounds too fast.
+        buffer = deque()
+        while len(buffer) < PREBUFFER_PACKETS and (packet := source.read()):
+            buffer.append(packet)
+        read_next = source.read
+        source.read = lambda: buffer.popleft() if buffer else read_next()
+        return bool(buffer)
+
+    @staticmethod
+    def _close_stream(
+        downloader: subprocess.Popen | None, source: discord.AudioSource | None
+    ) -> None:
+        if downloader:
+            downloader.kill()
+            downloader.wait()
+        if source:
+            source.cleanup()
 
     def _after_track(self, guild: discord.Guild, downloader: subprocess.Popen):
         def callback(error: Exception | None) -> None:
