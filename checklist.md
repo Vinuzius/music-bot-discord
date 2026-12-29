@@ -13,14 +13,14 @@ Uso: servidor privado.
 - [ ] Aceitar links de playlists públicas do YouTube
 
 ### Fila
-- [ ] Aceitar várias músicas de uma vez, criando uma fila
+- [x] Aceitar várias músicas de uma vez, criando uma fila
 
 ### Controles (botões)
-- [ ] Tocar (play)
-- [ ] Pausar (pause)
-- [ ] Avançar (skip)
-- [ ] Voltar (previous)
-- [ ] Embaralhar (shuffle)
+- [x] Tocar (play)
+- [x] Pausar (pause)
+- [x] Avançar (skip)
+- [x] Voltar (previous)
+- [x] Embaralhar (shuffle)
 
 ## Etapa 2: Spotify (verificar depois)
 - [ ] Aceitar links de músicas do Spotify

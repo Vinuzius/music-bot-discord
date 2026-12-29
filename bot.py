@@ -174,19 +174,22 @@ class Music(commands.Cog):
             )
             return
 
+        # Pause and resume run before answering Discord, so the audio reacts at once.
+        if action == "play" and voice_client.is_paused():
+            voice_client.resume()
+        elif action == "pause" and voice_client.is_playing():
+            voice_client.pause()
+
         await interaction.response.defer()
+        if action in ("play", "pause"):
+            return
+
         notice = None
         async with self.locks[guild.id]:
             queue = self.queues[guild.id]
             history = self.history[guild.id]
             active = voice_client.is_playing() or voice_client.is_paused()
-            if action == "play":
-                if voice_client.is_paused():
-                    voice_client.resume()
-            elif action == "pause":
-                if voice_client.is_playing():
-                    voice_client.pause()
-            elif action == "skip":
+            if action == "skip":
                 if active:
                     voice_client.stop()  # The "after" callback starts the next one.
             elif action == "previous":
