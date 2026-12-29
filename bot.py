@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import subprocess
@@ -14,14 +15,18 @@ from discord.ext import commands
 from dotenv import load_dotenv
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
-YTDL_OPTIONS = {"format": "bestaudio/best", "noplaylist": True, "quiet": True}
+YTDL_OPTIONS = {
+    "format": "bestaudio[acodec=opus]/bestaudio/best",
+    "noplaylist": True,
+    "quiet": True,
+}
 
 log = logging.getLogger(__name__)
 
 
 @dataclass
 class Track:
-    url: str
+    info: dict  # Video data already read by yt-dlp.
     title: str
     text_channel: discord.abc.Messageable
 
@@ -93,7 +98,7 @@ class Music(commands.Cog):
                 log.exception("Could not read %s", url)
                 failed += 1
                 continue
-            tracks.append(Track(url, info["title"], interaction.channel))
+            tracks.append(Track(info, info["title"], interaction.channel))
 
         if not tracks:
             await interaction.followup.send("Não consegui carregar o vídeo.")
@@ -155,7 +160,7 @@ class Music(commands.Cog):
     @staticmethod
     def _extract(url: str) -> dict:
         with yt_dlp.YoutubeDL(YTDL_OPTIONS) as ytdl:
-            return ytdl.extract_info(url, download=False)
+            return ytdl.sanitize_info(ytdl.extract_info(url, download=False))
 
     async def _play_next(self, guild: discord.Guild) -> None:
         async with self.locks[guild.id]:
@@ -168,16 +173,24 @@ class Music(commands.Cog):
                 title = discord.utils.escape_markdown(track.title)
                 downloader = None
                 try:
-                    downloader = self._open_stream(track.url)
-                    source = discord.FFmpegPCMAudio(
-                        downloader.stdout, pipe=True, options="-vn"
+                    downloader = await asyncio.to_thread(self._open_stream, track.info)
+                    if not voice_client.is_connected():
+                        downloader.kill()  # /leave was used in the meantime.
+                        downloader.wait()
+                        return
+                    source = discord.FFmpegOpusAudio(
+                        downloader.stdout,
+                        pipe=True,
+                        # "copy" keeps the original audio; None converts other formats.
+                        codec="copy" if track.info.get("acodec") == "opus" else None,
+                        options="-vn",
                     )
                     voice_client.play(source, after=self._after_track(guild, downloader))
                 except Exception:
                     if downloader:
                         downloader.kill()
                         downloader.wait()
-                    log.exception("Could not play %s", track.url)
+                    log.exception("Could not play %s", track.title)
                     await track.text_channel.send(f"Não consegui tocar **{title}**.")
                     continue
                 await track.text_channel.send(
@@ -187,12 +200,19 @@ class Music(commands.Cog):
                 return
 
     @staticmethod
-    def _open_stream(url: str) -> subprocess.Popen:
+    def _open_stream(info: dict) -> subprocess.Popen:
         # YouTube answers 403 when FFmpeg requests the stream itself,
         # so yt-dlp downloads the audio and pipes it into FFmpeg.
         command = [sys.executable, "-m", "yt_dlp", "--quiet", "--no-playlist"]
-        command += ["--format", YTDL_OPTIONS["format"], "--output", "-", "--", url]
-        return subprocess.Popen(command, stdout=subprocess.PIPE)
+        command += ["--format", YTDL_OPTIONS["format"], "--output", "-"]
+        # Reusing the video data avoids reading the YouTube page a second time.
+        command += ["--load-info-json", "-"]
+        process = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+        process.stdin.write(json.dumps(info).encode())
+        process.stdin.close()
+        return process
 
     def _after_track(self, guild: discord.Guild, downloader: subprocess.Popen):
         def callback(error: Exception | None) -> None:
