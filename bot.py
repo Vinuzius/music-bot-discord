@@ -1,7 +1,8 @@
 import asyncio
 import logging
 import os
-import shlex
+import subprocess
+import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
@@ -14,8 +15,6 @@ from dotenv import load_dotenv
 
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 YTDL_OPTIONS = {"format": "bestaudio/best", "noplaylist": True, "quiet": True}
-# Lets FFmpeg resume the stream if YouTube drops the connection.
-RECONNECT_OPTIONS = "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
 
 log = logging.getLogger(__name__)
 
@@ -167,20 +166,17 @@ class Music(commands.Cog):
                     return
                 track = queue.popleft()
                 title = discord.utils.escape_markdown(track.title)
+                downloader = None
                 try:
-                    # Stream addresses expire, so they are fetched right before playing.
-                    info = await asyncio.to_thread(self._extract, track.url)
-                    if not voice_client.is_connected():
-                        return  # /leave was used while the video was loading.
-                    headers = info.get("http_headers", {})
-                    before_options = RECONNECT_OPTIONS
-                    if "User-Agent" in headers:
-                        before_options += f" -user_agent {shlex.quote(headers['User-Agent'])}"
+                    downloader = self._open_stream(track.url)
                     source = discord.FFmpegPCMAudio(
-                        info["url"], before_options=before_options, options="-vn"
+                        downloader.stdout, pipe=True, options="-vn"
                     )
-                    voice_client.play(source, after=self._after_track(guild))
+                    voice_client.play(source, after=self._after_track(guild, downloader))
                 except Exception:
+                    if downloader:
+                        downloader.kill()
+                        downloader.wait()
                     log.exception("Could not play %s", track.url)
                     await track.text_channel.send(f"Não consegui tocar **{title}**.")
                     continue
@@ -190,8 +186,18 @@ class Music(commands.Cog):
                 )
                 return
 
-    def _after_track(self, guild: discord.Guild):
+    @staticmethod
+    def _open_stream(url: str) -> subprocess.Popen:
+        # YouTube answers 403 when FFmpeg requests the stream itself,
+        # so yt-dlp downloads the audio and pipes it into FFmpeg.
+        command = [sys.executable, "-m", "yt_dlp", "--quiet", "--no-playlist"]
+        command += ["--format", YTDL_OPTIONS["format"], "--output", "-", "--", url]
+        return subprocess.Popen(command, stdout=subprocess.PIPE)
+
+    def _after_track(self, guild: discord.Guild, downloader: subprocess.Popen):
         def callback(error: Exception | None) -> None:
+            downloader.kill()  # Still running if playback was stopped early.
+            downloader.wait()
             if error:
                 log.error("Playback error: %s", error)
             # discord.py calls this from another thread.
