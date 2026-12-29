@@ -19,9 +19,13 @@ from dotenv import load_dotenv
 YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 YTDL_OPTIONS = {
     "format": "bestaudio[acodec=opus]/bestaudio/best",
+    # A watch link that also names a playlist loads only the video.
     "noplaylist": True,
+    # Lists the videos of a playlist without opening each one.
+    "extract_flat": "in_playlist",
     "quiet": True,
 }
+UNAVAILABLE_TITLES = {"[Private video]", "[Deleted video]"}
 # Audio loaded before playback starts: 3 seconds in packets of 20 ms.
 PREBUFFER_PACKETS = 150
 
@@ -30,9 +34,10 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class Track:
-    info: dict  # Video data already read by yt-dlp.
+    url: str
     title: str
     text_channel: discord.abc.Messageable
+    info: dict | None = None  # Video data; read before playing if missing.
 
 
 class Music(commands.Cog):
@@ -82,8 +87,8 @@ class Music(commands.Cog):
         await voice_client.disconnect()
         await interaction.followup.send("Saí da chamada.")
 
-    @app_commands.command(name="play", description="Toca vídeos do YouTube")
-    @app_commands.describe(links="Um ou mais links de vídeos, separados por espaço")
+    @app_commands.command(name="play", description="Toca vídeos e playlists do YouTube")
+    @app_commands.describe(links="Links de vídeos ou playlists, separados por espaço")
     @app_commands.guild_only()
     async def play(self, interaction: discord.Interaction, links: str) -> None:
         channel = await self._get_user_channel(interaction)
@@ -91,9 +96,9 @@ class Music(commands.Cog):
             return
 
         urls = links.split()
-        if not urls or not all(self._is_video_url(url) for url in urls):
+        if not urls or not all(self._is_youtube_url(url) for url in urls):
             await interaction.response.send_message(
-                "Envie apenas links de vídeos do YouTube (playlists ainda não).",
+                "Envie apenas links de vídeos ou playlists do YouTube.",
                 ephemeral=True,
             )
             return
@@ -103,15 +108,22 @@ class Music(commands.Cog):
         failed = 0
         for url in urls:
             try:
-                info = await asyncio.to_thread(self._extract, url)
+                result = await asyncio.to_thread(self._extract, url)
             except yt_dlp.utils.DownloadError:
                 log.exception("Could not read %s", url)
                 failed += 1
                 continue
-            tracks.append(Track(info, info["title"], interaction.channel))
+            if "entries" in result:  # A playlist.
+                tracks.extend(
+                    Track(entry["url"], entry["title"], interaction.channel)
+                    for entry in result["entries"]
+                    if entry["title"] not in UNAVAILABLE_TITLES
+                )
+            else:
+                tracks.append(Track(url, result["title"], interaction.channel, result))
 
         if not tracks:
-            await interaction.followup.send("Não consegui carregar o vídeo.")
+            await interaction.followup.send("Não encontrei vídeos disponíveis.")
             return
 
         guild = interaction.guild
@@ -125,7 +137,7 @@ class Music(commands.Cog):
         else:
             message = f"{len(tracks)} músicas adicionadas à fila."
         if failed:
-            message += f" Não consegui carregar {failed}."
+            message += f" Links que não consegui carregar: {failed}."
         await interaction.followup.send(
             message, allowed_mentions=discord.AllowedMentions.none()
         )
@@ -238,7 +250,7 @@ class Music(commands.Cog):
         return voice_state.channel
 
     @staticmethod
-    def _is_video_url(url: str) -> bool:
+    def _is_youtube_url(url: str) -> bool:
         # Only YouTube is accepted: yt-dlp would otherwise open almost any address.
         parsed = urlparse(url)
         if parsed.scheme not in ("http", "https"):
@@ -249,6 +261,8 @@ class Music(commands.Cog):
             return False
         if parsed.path == "/watch":
             return "v" in parse_qs(parsed.query)
+        if parsed.path == "/playlist":
+            return "list" in parse_qs(parsed.query)
         return parsed.path.startswith(("/shorts/", "/live/"))
 
     @staticmethod
@@ -273,6 +287,8 @@ class Music(commands.Cog):
                 title = discord.utils.escape_markdown(track.title)
                 downloader = source = None
                 try:
+                    if track.info is None:
+                        track.info = await asyncio.to_thread(self._extract, track.url)
                     downloader = await asyncio.to_thread(self._open_stream, track.info)
                     if not voice_client.is_connected():
                         downloader.kill()  # /leave was used in the meantime.
