@@ -30,6 +30,8 @@ YTDL_OPTIONS = {
 UNAVAILABLE_TITLES = {"[Private video]", "[Deleted video]"}
 # Audio loaded before playback starts: 3 seconds in packets of 20 ms.
 PREBUFFER_PACKETS = 150
+# Gives up on a song whose audio does not arrive, so the queue does not get stuck.
+LOAD_TIMEOUT_SECONDS = 30
 # Songs per /queue page, few enough to fit in one Discord message.
 QUEUE_PAGE_SIZE = 10
 
@@ -119,12 +121,17 @@ class Music(commands.Cog):
                 continue
             if "entries" in result:  # A playlist.
                 tracks.extend(
-                    Track(entry["url"], entry["title"], interaction.channel)
+                    Track(
+                        entry["url"],
+                        entry.get("title") or entry["url"],
+                        interaction.channel,
+                    )
                     for entry in result["entries"]
-                    if entry["title"] not in UNAVAILABLE_TITLES
+                    if entry.get("title") not in UNAVAILABLE_TITLES
                 )
             else:
-                tracks.append(Track(url, result["title"], interaction.channel, result))
+                title = result.get("title") or url
+                tracks.append(Track(url, title, interaction.channel, result))
 
         if not tracks:
             await interaction.followup.send("Não encontrei vídeos disponíveis.")
@@ -176,7 +183,9 @@ class Music(commands.Cog):
         else:
             lines.append("Não há próximas músicas.")
         await interaction.response.send_message(
-            "\n".join(lines), allowed_mentions=discord.AllowedMentions.none()
+            "\n".join(lines),
+            allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,
         )
 
     @app_commands.command(name="clear", description="Limpa as próximas músicas da fila")
@@ -361,11 +370,12 @@ class Music(commands.Cog):
                 self.history[guild.id].append(finished)
             while queue:
                 track = queue.popleft()
-                title = discord.utils.escape_markdown(track.title)
                 downloader = source = None
                 try:
+                    log.info("Loading %s", track.url)
                     if track.info is None:
                         track.info = await asyncio.to_thread(self._extract, track.url)
+                        track.title = track.info.get("title") or track.title
                     downloader = await asyncio.to_thread(self._open_stream, track.info)
                     if not voice_client.is_connected():
                         downloader.kill()  # /leave was used in the meantime.
@@ -378,7 +388,8 @@ class Music(commands.Cog):
                         codec="copy" if track.info.get("acodec") == "opus" else None,
                         options="-vn",
                     )
-                    if not await asyncio.to_thread(self._prebuffer, source):
+                    loading = asyncio.to_thread(self._prebuffer, source)
+                    if not await asyncio.wait_for(loading, LOAD_TIMEOUT_SECONDS):
                         raise RuntimeError("No audio received")
                     if not voice_client.is_connected():
                         self._close_stream(downloader, source)  # /leave was used.
@@ -387,8 +398,11 @@ class Music(commands.Cog):
                 except Exception:
                     self._close_stream(downloader, source)
                     log.exception("Could not play %s", track.title)
-                    await track.text_channel.send(f"Não consegui tocar **{title}**.")
+                    await track.text_channel.send(
+                        f"Não consegui tocar **{self._format_title(track)}**."
+                    )
                     continue
+                log.info("Playing %s", track.title)
                 self.current[guild.id] = track
                 await self._send_controls(guild.id, track)
                 return
@@ -429,6 +443,11 @@ class Music(commands.Cog):
         if source:
             source.cleanup()
 
+    @staticmethod
+    def _log_failure(future) -> None:
+        if not future.cancelled() and future.exception():
+            log.error("Could not start the next song", exc_info=future.exception())
+
     def _after_track(self, guild: discord.Guild, downloader: subprocess.Popen):
         def callback(error: Exception | None) -> None:
             downloader.kill()  # Still running if playback was stopped early.
@@ -436,7 +455,11 @@ class Music(commands.Cog):
             if error:
                 log.error("Playback error: %s", error)
             # discord.py calls this from another thread.
-            asyncio.run_coroutine_threadsafe(self._play_next(guild), self.bot.loop)
+            future = asyncio.run_coroutine_threadsafe(
+                self._play_next(guild), self.bot.loop
+            )
+            # Without this, errors from the next song would never reach the log.
+            future.add_done_callback(self._log_failure)
 
         return callback
 
