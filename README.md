@@ -36,3 +36,18 @@ Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime J
 ## Botões
 
 A mensagem **Tocando agora** traz os botões voltar, tocar, pausar, avançar, embaralhar, fila, limpar, ajuda, histórico e replay. Os botões **Fila**, **Histórico** e **Ajuda** podem ser usados por qualquer pessoa, e só ela vê a resposta. Os demais exigem estar na mesma chamada que o bot.
+
+## Testes
+
+```bash
+docker compose run --rm --build tests
+```
+
+Os testes simulam o Discord e o YouTube, então não precisam de token.
+
+## Estrutura
+
+- `bot.py`: inicialização
+- `music.py`: comandos, botões e mensagens
+- `player.py`: fila, histórico e reprodução de cada servidor
+- `youtube.py`: links, dados dos vídeos e áudio

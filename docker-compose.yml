@@ -3,3 +3,11 @@ services:
     build: .
     env_file: .env
     restart: unless-stopped
+
+  # Runs only when asked: docker compose run --rm --build tests
+  tests:
+    build: .
+    profiles: [tests]
+    volumes:
+      - ./tests:/app/tests:ro
+    command: python -m unittest discover -s tests -v

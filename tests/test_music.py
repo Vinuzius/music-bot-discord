@@ -11,6 +11,9 @@ import discord
 import yt_dlp
 
 import bot
+import music
+import player
+import youtube
 
 
 class FakeSource:
@@ -66,7 +69,7 @@ class MusicTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         client = MagicMock()
         client.loop = asyncio.get_running_loop()
-        self.cog = bot.Music(client)
+        self.cog = music.Music(client)
         self.extracted = []
         self.text_channel = AsyncMock()
         self.guild = MagicMock(id=1, voice_client=None)
@@ -79,8 +82,8 @@ class MusicTest(unittest.IsolatedAsyncioTestCase):
         self.room.connect = connect
 
         for target, name, fake in (
-            (self.cog, "_extract", self.fake_extract),
-            (self.cog, "_open_stream", self.fake_open_stream),
+            (youtube, "extract", self.fake_extract),
+            (youtube, "open_stream", self.fake_open_stream),
             (discord, "FFmpegOpusAudio", lambda stream, **kwargs: FakeSource(stream.name)),
         ):
             patcher = patch.object(target, name, fake)
@@ -242,7 +245,7 @@ class MusicTest(unittest.IsolatedAsyncioTestCase):
     async def test_old_video_data_is_read_again(self):
         await self.command("play", "https://youtu.be/a https://youtu.be/b")
         self.extracted.clear()
-        with patch.object(bot, "INFO_MAX_AGE_SECONDS", -1):
+        with patch.object(player, "INFO_MAX_AGE_SECONDS", -1):
             await self.button("skip")
         self.assertEqual(self.extracted, ["https://youtu.be/b"])
 
@@ -297,7 +300,7 @@ class MusicTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_help_lists_every_command(self):
         client = bot.MusicBot(None)
-        await client.add_cog(bot.Music(client))
+        await client.add_cog(music.Music(client))
         text = await self.command("show_help")
         for command in client.tree.get_commands():
             self.assertIn(f"/{command.name}", text)
