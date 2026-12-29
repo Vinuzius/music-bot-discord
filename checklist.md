@@ -17,6 +17,8 @@ Uso: servidor privado.
 - [x] Ver a fila
 - [x] Limpar a fila
 - [x] Remover um item específico da fila
+- [ ] Pular para uma música da fila (/goto)
+- [ ] Ajuda com os comandos (/help)
 
 ### Controles (botões)
 - [x] Tocar (play)

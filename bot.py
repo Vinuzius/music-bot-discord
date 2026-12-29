@@ -34,6 +34,21 @@ PREBUFFER_PACKETS = 150
 LOAD_TIMEOUT_SECONDS = 30
 # Songs per /queue page, few enough to fit in one Discord message.
 QUEUE_PAGE_SIZE = 10
+HELP_TEXT = """**Comandos**
+`/play links` — toca vídeos e playlists do YouTube. `links`: um ou mais, separados por espaço
+`/join` — entra na sua chamada
+`/leave` — sai da chamada e limpa a fila
+`/queue [página]` — mostra a música atual e as próximas, 10 por página
+`/goto posição` — pula direto para a música desse número no `/queue`
+`/remove posição` — tira da fila a música desse número no `/queue`
+`/clear` — limpa as próximas músicas
+`/help` — mostra esta ajuda
+
+**Botões** (na mensagem "Tocando agora")
+⏮️ Voltar · ▶️ Tocar · ⏸️ Pausar · ⏭️ Avançar
+🔀 Embaralhar as próximas · 📜 Ver a fila · 🗑️ Limpar a fila · ❓ Ajuda
+
+Para controlar a música, entre na mesma chamada que o bot."""
 
 log = logging.getLogger(__name__)
 
@@ -169,6 +184,51 @@ class Music(commands.Cog):
             suppress_embeds=True,
         )
 
+    @app_commands.command(name="goto", description="Pula direto para uma música da fila")
+    @app_commands.rename(position="posição")
+    @app_commands.describe(position="Número da música mostrado em /queue")
+    @app_commands.guild_only()
+    async def go_to(
+        self, interaction: discord.Interaction, position: app_commands.Range[int, 1]
+    ) -> None:
+        if not await self._check_same_channel(interaction):
+            return
+
+        guild = interaction.guild
+        queue = self.queues[guild.id]
+        if position > len(queue):
+            await interaction.response.send_message(
+                f"Não há música na posição {position}.", ephemeral=True
+            )
+            return
+
+        # Waiting for the lock can take longer than Discord waits for a reply.
+        await interaction.response.defer()
+        async with self.locks[guild.id]:
+            voice_client = guild.voice_client
+            if voice_client is None or position > len(queue):
+                await interaction.followup.send("A fila mudou. Confira o /queue.")
+                return
+            # The current and the skipped songs go to the history, for "previous".
+            history = self.history[guild.id]
+            current = self.current.pop(guild.id, None)
+            if current:
+                history.append(current)
+            for _ in range(position - 1):
+                history.append(queue.popleft())
+            track = queue[0]
+            if voice_client.is_playing() or voice_client.is_paused():
+                voice_client.stop()
+        await interaction.followup.send(
+            f"Pulando para: **{self._format_title(track)}**",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        await self._play_next(guild)
+
+    @app_commands.command(name="help", description="Explica os comandos e botões")
+    async def show_help(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(HELP_TEXT, ephemeral=True)
+
     @app_commands.command(name="clear", description="Limpa as próximas músicas da fila")
     @app_commands.guild_only()
     async def clear(self, interaction: discord.Interaction) -> None:
@@ -228,6 +288,7 @@ class Music(commands.Cog):
             ("shuffle", "Embaralhar", "🔀"),
             ("queue", "Fila", "📜"),
             ("clear", "Limpar", "🗑️"),
+            ("help", "Ajuda", "❓"),
         ):
             button = discord.ui.Button(label=label, emoji=emoji)
             button.callback = partial(self._on_button, action=action)
@@ -237,6 +298,9 @@ class Music(commands.Cog):
     async def _on_button(self, interaction: discord.Interaction, action: str) -> None:
         guild = interaction.guild
         voice_client = guild.voice_client
+        if action == "help":
+            await interaction.response.send_message(HELP_TEXT, ephemeral=True)
+            return
         if action == "queue":
             # Only whoever clicked sees it, so the chat is not flooded.
             await interaction.response.send_message(
