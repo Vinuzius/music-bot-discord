@@ -19,8 +19,8 @@ Uso: servidor privado.
 - [x] Remover um item específico da fila
 - [ ] Pular para uma música da fila (/goto)
 - [ ] Ajuda com os comandos (/help)
-- [ ] Ver o histórico
-- [ ] Voltar para uma música do histórico (replay)
+- [x] Ver o histórico
+- [x] Voltar para uma música do histórico (replay)
 
 ### Controles (botões)
 - [x] Tocar (play)
