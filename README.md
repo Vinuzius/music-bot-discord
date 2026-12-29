@@ -31,4 +31,4 @@ Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime J
 
 ## Botões
 
-A mensagem **Tocando agora** traz os botões voltar, tocar, pausar, avançar e embaralhar. Só quem está na mesma chamada que o bot pode usá-los.
+A mensagem **Tocando agora** traz os botões voltar, tocar, pausar, avançar, embaralhar, fila e limpar. O botão **Fila** pode ser usado por qualquer pessoa, e só ela vê a resposta. Os demais exigem estar na mesma chamada que o bot.

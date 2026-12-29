@@ -10,13 +10,13 @@ Uso: servidor privado.
 
 ### Fontes de música
 - [x] Aceitar links de vídeos do YouTube
-- [ ] Aceitar links de playlists públicas do YouTube
+- [x] Aceitar links de playlists públicas do YouTube
 
 ### Fila
 - [x] Aceitar várias músicas de uma vez, criando uma fila
-- [ ] Ver a fila
-- [ ] Limpar a fila
-- [ ] Remover um item específico da fila
+- [x] Ver a fila
+- [x] Limpar a fila
+- [x] Remover um item específico da fila
 
 ### Controles (botões)
 - [x] Tocar (play)

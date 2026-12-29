@@ -163,29 +163,8 @@ class Music(commands.Cog):
     async def show_queue(
         self, interaction: discord.Interaction, page: app_commands.Range[int, 1] = 1
     ) -> None:
-        current = self.current.get(interaction.guild_id)
-        queue = self.queues[interaction.guild_id]
-        if not current and not queue:
-            await interaction.response.send_message("A fila está vazia.")
-            return
-
-        lines = []
-        if current:
-            lines.append(f"Tocando agora: **{self._format_title(current)}**")
-        if queue:
-            page_count = math.ceil(len(queue) / QUEUE_PAGE_SIZE)
-            page = min(page, page_count)
-            start = (page - 1) * QUEUE_PAGE_SIZE
-            tracks = islice(queue, start, start + QUEUE_PAGE_SIZE)
-            lines.append(f"Próximas ({len(queue)}), página {page} de {page_count}:")
-            lines += [
-                f"`{position}.` {self._format_title(track)}"
-                for position, track in enumerate(tracks, start + 1)
-            ]
-        else:
-            lines.append("Não há próximas músicas.")
         await interaction.response.send_message(
-            "\n".join(lines),
+            self._build_queue_text(interaction.guild_id, page),
             allowed_mentions=discord.AllowedMentions.none(),
             suppress_embeds=True,
         )
@@ -247,6 +226,8 @@ class Music(commands.Cog):
             ("pause", "Pausar", "⏸️"),
             ("skip", "Avançar", "⏭️"),
             ("shuffle", "Embaralhar", "🔀"),
+            ("queue", "Fila", "📜"),
+            ("clear", "Limpar", "🗑️"),
         ):
             button = discord.ui.Button(label=label, emoji=emoji)
             button.callback = partial(self._on_button, action=action)
@@ -256,6 +237,15 @@ class Music(commands.Cog):
     async def _on_button(self, interaction: discord.Interaction, action: str) -> None:
         guild = interaction.guild
         voice_client = guild.voice_client
+        if action == "queue":
+            # Only whoever clicked sees it, so the chat is not flooded.
+            await interaction.response.send_message(
+                self._build_queue_text(guild.id),
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+                suppress_embeds=True,
+            )
+            return
         if not await self._check_same_channel(interaction):
             return
 
@@ -267,6 +257,11 @@ class Music(commands.Cog):
 
         await interaction.response.defer()
         if action in ("play", "pause"):
+            return
+
+        if action == "clear":
+            self.queues[guild.id].clear()
+            await interaction.followup.send("Fila limpa.")
             return
 
         notice = None
@@ -308,6 +303,29 @@ class Music(commands.Cog):
             view=self._build_controls(),
             allowed_mentions=discord.AllowedMentions.none(),
         )
+
+    def _build_queue_text(self, guild_id: int, page: int = 1) -> str:
+        current = self.current.get(guild_id)
+        queue = self.queues[guild_id]
+        if not current and not queue:
+            return "A fila está vazia."
+
+        lines = []
+        if current:
+            lines.append(f"Tocando agora: **{self._format_title(current)}**")
+        if queue:
+            page_count = math.ceil(len(queue) / QUEUE_PAGE_SIZE)
+            page = min(page, page_count)
+            start = (page - 1) * QUEUE_PAGE_SIZE
+            tracks = islice(queue, start, start + QUEUE_PAGE_SIZE)
+            lines.append(f"Próximas ({len(queue)}), página {page} de {page_count}:")
+            lines += [
+                f"`{position}.` {self._format_title(track)}"
+                for position, track in enumerate(tracks, start + 1)
+            ]
+        else:
+            lines.append("Não há próximas músicas.")
+        return "\n".join(lines)
 
     async def _check_same_channel(self, interaction: discord.Interaction) -> bool:
         voice_client = interaction.guild.voice_client
