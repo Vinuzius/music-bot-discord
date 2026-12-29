@@ -6,8 +6,9 @@ import random
 import os
 import subprocess
 import sys
+import time
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from itertools import islice
 from urllib.parse import parse_qs, urlparse
@@ -32,6 +33,9 @@ UNAVAILABLE_TITLES = {"[Private video]", "[Deleted video]"}
 PREBUFFER_PACKETS = 150
 # Gives up on a song whose audio does not arrive, so the queue does not get stuck.
 LOAD_TIMEOUT_SECONDS = 30
+HISTORY_LIMIT = 1000
+# The audio addresses inside the video data expire after a few hours.
+INFO_MAX_AGE_SECONDS = 3600
 # Songs per /queue page, few enough to fit in one Discord message.
 QUEUE_PAGE_SIZE = 10
 HELP_TEXT = """**Comandos**
@@ -42,11 +46,14 @@ HELP_TEXT = """**Comandos**
 `/goto posição` — pula direto para a música desse número no `/queue`
 `/remove posição` — tira da fila a música desse número no `/queue`
 `/clear` — limpa as próximas músicas
+`/history [página]` — mostra o que já tocou, da mais recente para a mais antiga
+`/replay posição` — volta para a música desse número no `/history`
 `/help` — mostra esta ajuda
 
 **Botões** (na mensagem "Tocando agora")
 ⏮️ Voltar · ▶️ Tocar · ⏸️ Pausar · ⏭️ Avançar
 🔀 Embaralhar as próximas · 📜 Ver a fila · 🗑️ Limpar a fila · ❓ Ajuda
+🕘 Ver o histórico · 🔁 Replay (pede o número do histórico)
 
 Para controlar a música, entre na mesma chamada que o bot."""
 
@@ -59,6 +66,7 @@ class Track:
     title: str
     text_channel: discord.abc.Messageable
     info: dict | None = None  # Video data; read before playing if missing.
+    loaded_at: float = field(default_factory=time.time)
 
 
 class Music(commands.Cog):
@@ -68,7 +76,7 @@ class Music(commands.Cog):
         self.bot = bot
         self.queues: defaultdict[int, deque[Track]] = defaultdict(deque)
         self.history: defaultdict[int, deque[Track]] = defaultdict(
-            lambda: deque(maxlen=50)
+            lambda: deque(maxlen=HISTORY_LIMIT)
         )
         self.current: dict[int, Track] = {}
         # Latest "now playing" message, the only one that keeps the buttons.
@@ -213,9 +221,9 @@ class Music(commands.Cog):
             history = self.history[guild.id]
             current = self.current.pop(guild.id, None)
             if current:
-                history.append(current)
+                self._add_to_history(guild.id, current)
             for _ in range(position - 1):
-                history.append(queue.popleft())
+                self._add_to_history(guild.id, queue.popleft())
             track = queue[0]
             if voice_client.is_playing() or voice_client.is_paused():
                 voice_client.stop()
@@ -224,6 +232,28 @@ class Music(commands.Cog):
             allowed_mentions=discord.AllowedMentions.none(),
         )
         await self._play_next(guild)
+
+    @app_commands.command(name="history", description="Mostra as músicas já tocadas")
+    @app_commands.rename(page="página")
+    @app_commands.describe(page="Página do histórico")
+    @app_commands.guild_only()
+    async def show_history(
+        self, interaction: discord.Interaction, page: app_commands.Range[int, 1] = 1
+    ) -> None:
+        await interaction.response.send_message(
+            self._build_history_text(interaction.guild_id, page),
+            allowed_mentions=discord.AllowedMentions.none(),
+            suppress_embeds=True,
+        )
+
+    @app_commands.command(name="replay", description="Volta para uma música do histórico")
+    @app_commands.rename(position="posição")
+    @app_commands.describe(position="Número da música mostrado em /history")
+    @app_commands.guild_only()
+    async def replay(
+        self, interaction: discord.Interaction, position: app_commands.Range[int, 1]
+    ) -> None:
+        await self._replay(interaction, position)
 
     @app_commands.command(name="help", description="Explica os comandos e botões")
     async def show_help(self, interaction: discord.Interaction) -> None:
@@ -289,6 +319,8 @@ class Music(commands.Cog):
             ("queue", "Fila", "📜"),
             ("clear", "Limpar", "🗑️"),
             ("help", "Ajuda", "❓"),
+            ("history", "Histórico", "🕘"),
+            ("replay", "Replay", "🔁"),
         ):
             button = discord.ui.Button(label=label, emoji=emoji)
             button.callback = partial(self._on_button, action=action)
@@ -300,6 +332,14 @@ class Music(commands.Cog):
         voice_client = guild.voice_client
         if action == "help":
             await interaction.response.send_message(HELP_TEXT, ephemeral=True)
+            return
+        if action == "history":
+            await interaction.response.send_message(
+                self._build_history_text(guild.id),
+                ephemeral=True,
+                allowed_mentions=discord.AllowedMentions.none(),
+                suppress_embeds=True,
+            )
             return
         if action == "queue":
             # Only whoever clicked sees it, so the chat is not flooded.
@@ -313,6 +353,10 @@ class Music(commands.Cog):
         if not await self._check_same_channel(interaction):
             return
 
+        if action == "replay":
+            await self._ask_replay_position(interaction)
+            return
+
         # Pause and resume run before answering Discord, so the audio reacts at once.
         if action == "play" and voice_client.is_paused():
             voice_client.resume()
@@ -321,6 +365,12 @@ class Music(commands.Cog):
 
         await interaction.response.defer()
         if action in ("play", "pause"):
+            return
+        if action == "previous":
+            if await self._rewind(guild, 1) is None:
+                await interaction.followup.send(
+                    "Não há música anterior.", ephemeral=True
+                )
             return
 
         if action == "clear":
@@ -331,29 +381,70 @@ class Music(commands.Cog):
         notice = None
         async with self.locks[guild.id]:
             queue = self.queues[guild.id]
-            history = self.history[guild.id]
             active = voice_client.is_playing() or voice_client.is_paused()
             if action == "skip":
                 if active:
                     voice_client.stop()  # The "after" callback starts the next one.
-            elif action == "previous":
-                if not history:
-                    notice = "Não há música anterior."
-                else:
-                    current = self.current.pop(guild.id, None)
-                    if current:
-                        queue.appendleft(current)
-                    queue.appendleft(history.pop())
-                    if active:
-                        voice_client.stop()
             elif action == "shuffle":
                 random.shuffle(queue)
                 notice = "Fila embaralhada." if queue else "A fila está vazia."
 
         if notice:
             await interaction.followup.send(notice, ephemeral=True)
-        if action == "previous":
-            await self._play_next(guild)
+
+    async def _ask_replay_position(self, interaction: discord.Interaction) -> None:
+        number = discord.ui.TextInput(label="Número no histórico", max_length=4)
+        modal = discord.ui.Modal(title="Replay", timeout=300)
+        modal.add_item(number)
+
+        async def on_submit(submitted: discord.Interaction) -> None:
+            text = number.value.strip()
+            if not text.isdecimal() or int(text) < 1:
+                await submitted.response.send_message(
+                    "Digite um número do histórico.", ephemeral=True
+                )
+                return
+            await self._replay(submitted, int(text))
+
+        modal.on_submit = on_submit
+        await interaction.response.send_modal(modal)
+
+    async def _replay(self, interaction: discord.Interaction, position: int) -> None:
+        if not await self._check_same_channel(interaction):
+            return
+
+        await interaction.response.defer()
+        track = await self._rewind(interaction.guild, position)
+        if track is None:
+            await interaction.followup.send(f"Não há música na posição {position}.")
+            return
+        await interaction.followup.send(
+            f"Voltando para: **{self._format_title(track)}**",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    async def _rewind(self, guild: discord.Guild, position: int) -> Track | None:
+        """Plays the song at this history position; the ones after it follow again."""
+        async with self.locks[guild.id]:
+            queue = self.queues[guild.id]
+            history = self.history[guild.id]
+            voice_client = guild.voice_client
+            if voice_client is None or position > len(history):
+                return None
+            current = self.current.pop(guild.id, None)
+            if current:
+                queue.appendleft(current)
+            for _ in range(position):
+                queue.appendleft(history.pop())
+            track = queue[0]
+            if voice_client.is_playing() or voice_client.is_paused():
+                voice_client.stop()
+        await self._play_next(guild)
+        return track
+
+    def _add_to_history(self, guild_id: int, track: Track) -> None:
+        track.info = None
+        self.history[guild_id].append(track)
 
     async def _send_controls(self, guild_id: int, track: Track) -> None:
         old_message = self.control_messages.pop(guild_id, None)
@@ -389,6 +480,22 @@ class Music(commands.Cog):
             ]
         else:
             lines.append("Não há próximas músicas.")
+        return "\n".join(lines)
+
+    def _build_history_text(self, guild_id: int, page: int = 1) -> str:
+        history = self.history[guild_id]
+        if not history:
+            return "O histórico está vazio."
+
+        page_count = math.ceil(len(history) / QUEUE_PAGE_SIZE)
+        page = min(page, page_count)
+        start = (page - 1) * QUEUE_PAGE_SIZE
+        tracks = islice(reversed(history), start, start + QUEUE_PAGE_SIZE)
+        lines = [f"Já tocadas ({len(history)}), página {page} de {page_count}:"]
+        lines += [
+            f"`{position}.` {self._format_title(track)}"
+            for position, track in enumerate(tracks, start + 1)
+        ]
         return "\n".join(lines)
 
     async def _check_same_channel(self, interaction: discord.Interaction) -> bool:
@@ -451,15 +558,17 @@ class Music(commands.Cog):
             # Whatever was current has ended, so it goes to the history.
             finished = self.current.pop(guild.id, None)
             if finished:
-                self.history[guild.id].append(finished)
+                self._add_to_history(guild.id, finished)
             while queue:
                 track = queue.popleft()
                 downloader = source = None
                 try:
                     log.info("Loading %s", track.url)
-                    if track.info is None:
+                    expired = time.time() - track.loaded_at > INFO_MAX_AGE_SECONDS
+                    if track.info is None or expired:
                         track.info = await asyncio.to_thread(self._extract, track.url)
                         track.title = track.info.get("title") or track.title
+                        track.loaded_at = time.time()
                     downloader = await asyncio.to_thread(self._open_stream, track.info)
                     if not voice_client.is_connected():
                         downloader.kill()  # /leave was used in the meantime.

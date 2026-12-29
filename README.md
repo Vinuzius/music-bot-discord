@@ -26,6 +26,8 @@ Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime J
 - `/play <links>`: toca vídeos e playlists públicas do YouTube (vários links separados por espaço). Para adicionar a playlist inteira, use o link `youtube.com/playlist?list=...`; um link de vídeo dentro de uma playlist adiciona só o vídeo
 - `/queue [página]`: mostra a música atual e as próximas
 - `/goto <posição>`: pula direto para a música com esse número em `/queue`; as puladas vão para o histórico do botão Voltar
+- `/history [página]`: mostra o que já tocou, da mais recente para a mais antiga
+- `/replay <posição>`: volta para a música com esse número em `/history`; depois dela a ordem se repete
 - `/help`: explica os comandos e botões
 - `/clear`: limpa as próximas músicas; a atual continua tocando
 - `/remove <posição>`: remove a música com esse número em `/queue`
@@ -33,4 +35,4 @@ Só o Docker (no Windows e no macOS, o Docker Desktop). FFmpeg e Deno (runtime J
 
 ## Botões
 
-A mensagem **Tocando agora** traz os botões voltar, tocar, pausar, avançar, embaralhar, fila, limpar e ajuda. Os botões **Fila** e **Ajuda** podem ser usados por qualquer pessoa, e só ela vê a resposta. Os demais exigem estar na mesma chamada que o bot.
+A mensagem **Tocando agora** traz os botões voltar, tocar, pausar, avançar, embaralhar, fila, limpar, ajuda, histórico e replay. Os botões **Fila**, **Histórico** e **Ajuda** podem ser usados por qualquer pessoa, e só ela vê a resposta. Os demais exigem estar na mesma chamada que o bot.
